@@ -1,6 +1,7 @@
 """Exercise routed traffic inside isolated Linux network namespaces as root."""
 
 from contextlib import ExitStack
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -86,6 +87,16 @@ def start_server(lab, namespace):
     return server
 
 
+def lab_event(run_id, step, **data):
+    print(json.dumps({
+        "type": "enforcement-step",
+        "run_id": run_id,
+        "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        "step": step,
+        **data,
+    }), flush=True)
+
+
 @unittest.skipUnless(
     sys.platform.startswith("linux") and os.geteuid() == 0 and shutil.which("ip"),
     "requires root on Linux with iproute2",
@@ -124,6 +135,16 @@ class TransitFlowsTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("nft"), "requires nftables")
     def test_isolated_firewall_enforcement(self):
+        run_id = uuid4().hex
+        lab_event(run_id, "started")
+        try:
+            self.verify_firewall_enforcement(run_id)
+        except Exception:
+            lab_event(run_id, "failed")
+            raise
+        lab_event(run_id, "passed")
+
+    def verify_firewall_enforcement(self, run_id):
         with ExitStack() as lab:
             media, router, services, controller = build_lab(lab, include_controller=True)
             nft = ["ip", "netns", "exec", router, "nft"]
@@ -149,6 +170,7 @@ table ip neuromancer_lab {
             server = start_server(lab, services)
             ip("netns", "exec", media, sys.executable, "-c", CLIENT, "8080")
             self.assertEqual(denied_packets(), 0)
+            lab_event(run_id, "streaming_replied")
             ip("netns", "exec", media, sys.executable, "-c", """
 import socket
 try:
@@ -158,9 +180,11 @@ except ConnectionRefusedError:
     pass
 """)
             self.assertEqual(denied_packets(), 1)
+            lab_event(run_id, "lock_rejected", matched_packets=1)
             ip("netns", "exec", controller, sys.executable, "-c", CLIENT, "8081")
             self.assertEqual(server.wait(timeout=5), 0)
             self.assertEqual(denied_packets(), 1)
+            lab_event(run_id, "controller_replied")
             print(json.dumps({
                 "media_to_streaming": "replied",
                 "media_to_lock": "rejected",

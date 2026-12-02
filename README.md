@@ -17,7 +17,8 @@ The current prototype checks connection summaries and emits JSON events. It acce
 | [`prototype/tests/test_socket_flows.py`](prototype/tests/test_socket_flows.py) | Linux smoke test using real loopback connections. |
 | [`prototype/policy.json`](prototype/policy.json) | Allowed destinations by device and the large-transfer threshold. |
 | [`prototype/sample-flows.jsonl`](prototype/sample-flows.jsonl) | Three synthetic connection records used for the smoke test. |
-| [`apartment-kit-simulation.html`](apartment-kit-simulation.html) | Standalone browser demo of the proposed workflow. |
+| [`prototype/serve_lab.py`](prototype/serve_lab.py) | Local dashboard server that forwards lab events to the browser. |
+| [`apartment-kit-simulation.html`](apartment-kit-simulation.html) | 3D apartment, live firewall dashboard, and incident walkthrough. |
 | [`scripts/build_overview_pdf.py`](scripts/build_overview_pdf.py) | Generates the thesis overview PDF using the floor plan in [`figures/`](figures/). |
 
 ## Test the detector
@@ -38,7 +39,7 @@ The command should print **two JSON lines**, in fixture order:
 
 To exercise the same policy with your own synthetic data, pass a different JSON Lines file as the second argument. Each line is a connection summary with `timestamp`, `source`, `destination`, and `bytes`. Device and destination labels must match the policy for the intended test.
 
-To try the visual simulation, open `apartment-kit-simulation.html` in a browser and step through the incident to the quarantine prompt. The simulation illustrates the workflow independently of the Python checker.
+To try the original scenario, open `apartment-kit-simulation.html` and select **Incident walkthrough**.
 
 ## Test live detection on the Pi
 
@@ -72,6 +73,24 @@ sudo python3 -B -m unittest discover -s prototype/tests -p test_transit_flows.py
 - **Firewall enforcement.** A separate controller namespace is added. An nftables rule rejects the media endpoint's TCP connection to the simulated lock. The rule's named counter must move from zero to one on the rejected attempt and stay at one while the authorized controller reaches the lock. The approved media service must also reply. The test prints a JSON record of all three outcomes and the rule counter.
 
 Both tests remove their virtual network after they finish.
+
+## Watch the Pi lab in the 3D apartment
+
+Open `apartment-kit-simulation.html` in a browser and select **Run demo** for an offline preview. Choose a device to filter the event history, or select an event to inspect its route. The rejected path stops at the Pi firewall.
+
+For live results, run the local dashboard server from the repository root on the Mac:
+
+```sh
+python3 prototype/serve_lab.py
+```
+
+Open [the live dashboard](http://127.0.0.1:8765/?live=1). In another terminal, run the lab on a Pi with the repository checked out. Replace `user@pi` and the checkout path as needed.
+
+```sh
+ssh user@pi 'cd ~/Neuromancer && sudo -n python3 -B -m unittest discover -s prototype/tests -p test_transit_flows.py -v' | tee -a .lab-events.jsonl
+```
+
+The browser receives events as the Pi verifies each reply or rejection. It displays the latest run and replays the paths in order so closely spaced connections can still be inspected. The dashboard server binds to loopback. Keep the event file append-only while it is running, and use `--events PATH` to select a different file. The 3D positions represent lab roles. The live timestamps and firewall counter come from the test.
 
 ## Thesis materials
 

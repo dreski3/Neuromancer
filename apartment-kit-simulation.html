@@ -42,6 +42,7 @@
   .eyebrow { margin: 0 0 2px; color: var(--muted); font-size: 12px; }
   .meta { margin: 0; color: var(--muted); font-size: 13px; text-align: right; }
   main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; min-height: 0; overflow: hidden; }
+  body[data-mode="lab"] .timeline-wrap { display: none; }
   #stage { position: relative; min-height: 0; overflow: hidden; background: #d9d3c8; }
   canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
   canvas:active { cursor: grabbing; }
@@ -66,6 +67,17 @@
   .alert { color: var(--alert); }
   .guest { color: var(--guest); }
   .muted { color: var(--muted); }
+  .lab-modes { margin: 0 0 12px; }
+  .lab-modes button[aria-pressed="true"], .lab-events [aria-pressed="true"] { border-color: var(--ok); background: #e8eee8; }
+  .lab-counts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
+  .lab-counts div { border-top: 1px solid var(--line); padding-top: 5px; }
+  .lab-counts dt { font-size: 12px; color: var(--muted); }
+  .lab-counts dd { margin: 2px 0 0; font-size: 23px; font-variant-numeric: tabular-nums; }
+  .lab-events { list-style: none; padding: 0; margin: 0 0 8px; }
+  .lab-events button { display: grid; width: 100%; gap: 2px; margin-bottom: 4px; text-align: left; }
+  .lab-events time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .lab-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .lab-heading button { padding: 3px 8px; font-size: 12px; }
   .steps { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; margin: 8px 0 12px; }
   .steps button { padding: 6px 0; }
   .steps button[aria-current="step"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
@@ -256,6 +268,10 @@
     <div id="timeline" class="timeline-wrap"></div>
   </div>
   <aside aria-label="Simulation controls">
+    <div class="controls lab-modes" role="group" aria-label="View">
+      <button type="button" id="lab-mode" aria-pressed="true">Pi lab</button>
+      <button type="button" id="story-mode" aria-pressed="false">Incident walkthrough</button>
+    </div>
     <details class="settings" id="settings">
       <summary>Settings</summary>
       <label class="setting-row" for="playback-speed">Playback speed
@@ -272,12 +288,12 @@
       <div class="controls"><button type="button" id="reset-settings">Reset settings</button></div>
       <p class="hint" id="settings-status" role="status"></p>
     </details>
-    <div id="side" aria-live="polite"></div>
+    <div id="side"></div>
   </aside>
 </main>
 <footer>
   <span id="fault"></span>
-  Illustrative simulation drawn from the hospitality kit overview. Placement, timing, and signal strength are staged, not measured. The gateway watches metadata, Bluetooth advertising, and the power puck. It does not read guest traffic contents.
+  <span id="view-note"></span>
 </footer>
 <script>
 (function () {
@@ -344,7 +360,8 @@
     lock: [7.08, 1.02, 6.86],
     gateway: [8.48, 0.84, 5.55],
     modem: [7.92, 0.8, 5.55],
-    ap: [9.02, 1.82, 5.55]
+    ap: [9.02, 1.82, 5.55],
+    labService: [8.68, 0.99, 2.45]
   };
 
   const DEVICES = [
@@ -362,6 +379,22 @@
     { id: "beacon", name: "Rogue BLE beacon", group: "Side channels", pos: P.beacon, size: [0.18, 0.1, 0.16], color: [140, 42, 36], when: (phase) => phase >= 3 }
   ];
 
+  const LAB_DEVICES = {
+    streamer: "Media device",
+    gateway: "Pi firewall",
+    phone: "Authorized controller",
+    lock: "Simulated lock",
+    labService: "Streaming service"
+  };
+  const LAB_SERVICE = { id: "labService", name: LAB_DEVICES.labService, pos: P.labService, size: [0.26, 0.14, 0.22], color: [56, 82, 120] };
+  const LAB_STEPS = new Map([
+    ["started", { label: "Lab started", tone: "muted" }],
+    ["streaming_replied", { label: "Media → streaming service", result: "Replied", tone: "ok", from: "streamer", to: "labService", port: 8080 }],
+    ["lock_rejected", { label: "Media → simulated lock", result: "Rejected", tone: "alert", from: "streamer", to: "lock", port: 8081 }],
+    ["controller_replied", { label: "Controller → simulated lock", result: "Replied", tone: "ok", from: "phone", to: "lock", port: 8081 }],
+    ["passed", { label: "Lab passed", tone: "ok" }],
+    ["failed", { label: "Lab failed", tone: "alert" }]
+  ]);
   const PHASES = [
     {
       time: "Simulated T+0 min",
@@ -452,6 +485,9 @@
   const AMBER = "#8a5a12";
   const WAN = "#5c5854";
 
+  let mode = "lab";
+  const lab = { source: "demo", status: "Demo ready", events: [], queue: [], visual: null,
+    visualUntil: 0, pinned: false, stream: null, timers: [], runId: null, filter: null };
   let phase = 0;
   let playing = false;
   let selected = "gateway";
@@ -507,14 +543,16 @@
     const pos = eyeFrom(cam);
     const b = basis(pos, cam.target);
     const h = canvas.clientHeight || 1;
+    const w = canvas.clientWidth || 1;
+    const frameSize = mode === "lab" ? Math.min(h, w * 0.92) : h;
     const fov = 42 * Math.PI / 180;
     return {
       pos,
       forward: b.forward,
       right: b.right,
       up: b.up,
-      focal: (h / 2) / Math.tan(fov / 2),
-      w: canvas.clientWidth,
+      focal: (frameSize / 2) / Math.tan(fov / 2),
+      w,
       h
     };
   }
@@ -631,11 +669,32 @@
     addBox(props, [P.tv[0], P.tv[1], P.tv[2] + 0.045], [1.08, 0.58, 0.02], screen);
     addBox(props, [P.laptop[0], 0.56, 2.28], [0.36, 0.26, 0.025], [36, 40, 44]);
     addBox(props, [P.gateway[0], P.gateway[1] + 0.04, P.gateway[2] - 0.14], [0.06, 0.06, 0.02], led, { emissive: true, blink });
+    if (mode === "lab") addBox(props, LAB_SERVICE.pos, LAB_SERVICE.size, LAB_SERVICE.color);
     return { shell, props };
   }
 
   function trunk() {
     return [[6.42, YF, 0.72], [6.42, YF, 5.4], [8.48, YF, 5.4], P.gateway];
+  }
+
+  function labPath() {
+    if (!lab.visual) return [];
+    const step = LAB_STEPS.get(lab.visual.step);
+    const from = step.from === "streamer"
+      ? [P.streamer, [4.58, YF, 0.72], ...trunk()]
+      : [P.phone, [3.68, YF, 2.86], [7.15, YF, 2.86], [7.15, YF, 5.2], P.gateway];
+    const blocked = step.tone === "alert";
+    const destination = step.to === "lock"
+      ? [[8.48, YF, 6.45], [7.08, YF, 6.45], P.lock]
+      : [[8.48, YF, 5.4], [8.68, YF, 2.45], P.labService];
+    return [{
+      pts: blocked ? from : [...from, ...destination],
+      color: blocked ? ALERT : MGMT,
+      width: 3,
+      dash: blocked ? [7, 5] : [],
+      mark: blocked,
+      lab: true
+    }];
   }
 
   function paths(phaseNow) {
@@ -816,7 +875,7 @@
     ctx.restore();
   }
 
-  function drawMark(p, kind) {
+  function drawMark(p) {
     ctx.save();
     ctx.fillStyle = "#f7f5f1";
     ctx.strokeStyle = ALERT;
@@ -839,24 +898,30 @@
     if (reducedMotion()) return;
     for (let i = 0; i < n; i++) {
       const t = (anim * speed + i / n) % 1;
-      const p = project(pointAt(pts, t), camNow);
-      if (!p) continue;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
-      ctx.fillStyle = fill;
-      ctx.fill();
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = "rgba(28,27,25,0.35)";
-      ctx.setLineDash([]);
-      ctx.stroke();
+      drawPacket(pts, t, radius, fill, camNow);
     }
   }
 
+  function drawPacket(pts, progress, radius, fill, camNow) {
+    const p = project(pointAt(pts, progress), camNow);
+    if (!p) return;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(28,27,25,0.35)";
+    ctx.setLineDash([]);
+    ctx.stroke();
+  }
+
   function visibleDevices(phaseNow) {
+    if (mode === "lab") return [...DEVICES.filter((d) => LAB_DEVICES[d.id]), LAB_SERVICE];
     return DEVICES.filter((d) => !d.when || d.when(phaseNow));
   }
 
   function labelFor(d, phaseNow) {
+    if (mode === "lab") return LAB_DEVICES[d.id];
     if (d.id === "tv" && phaseNow >= 5) return "TV quarantined";
     if (d.id === "tv" && phaseNow >= 4) return "TV flagged";
     if (d.id === "tv") return "Smart TV";
@@ -877,6 +942,7 @@
 
   function shouldLabel(d, phaseNow) {
     if (!settings.labels) return false;
+    if (mode === "lab") return true;
     if (d.id === selected || d.id === hover) return true;
     if (d.id === "gateway" || d.id === "tv" || d.id === "lock" || d.id === "thermo" || d.id === "puck") return true;
     if (d.id === "laptop" || d.id === "phone") return true;
@@ -897,7 +963,8 @@
       voice: [-28, -12],
       streamer: [-40, -8],
       modem: [-32, -8],
-      ap: [0, -14]
+      ap: [0, -14],
+      labService: [-16, -24]
     };
     const deviceLabels = [];
     visibleDevices(phaseNow).forEach((d) => {
@@ -912,6 +979,7 @@
         ax: p.x,
         ay: p.y,
         text: labelFor(d, phaseNow),
+        selected: mode === "lab" && d.id === lab.filter,
         alert: (d.id === "tv" && phaseNow >= 4) || d.id === "beacon"
       });
     });
@@ -942,7 +1010,7 @@
       ctx.stroke();
       const w = ctx.measureText(item.text).width;
       ctx.fillStyle = "rgba(247, 245, 241, 0.94)";
-      ctx.strokeStyle = item.alert ? ALERT : "rgba(28,27,25,0.28)";
+      ctx.strokeStyle = item.alert ? ALERT : item.selected ? MGMT : "rgba(28,27,25,0.28)";
       ctx.beginPath();
       ctx.rect(x - w / 2 - 5, y - 8, w + 10, 16);
       ctx.fill();
@@ -955,7 +1023,7 @@
 
   function drawChip(phaseNow) {
     const spec = PHASES[phaseNow];
-    const text = spec.kit + " · " + spec.title;
+    const text = mode === "lab" ? "Pi lab · " + (lab.source === "live" ? "Live feed" : "Demo") : spec.kit + " · " + spec.title;
     ctx.save();
     ctx.font = '13px "Helvetica Neue", Helvetica, Arial, sans-serif';
     const w = ctx.measureText(text).width;
@@ -982,10 +1050,11 @@
     ctx.fillStyle = "#d9d3c8";
     ctx.fillRect(0, 0, camNow.w, camNow.h);
     const dollhouse = cam.pitch < 1.26;
-    const built = buildFaces(phase, anim, dollhouse);
+    const scenePhase = mode === "lab" ? 0 : phase;
+    const built = buildFaces(scenePhase, anim, dollhouse);
     drawFaces(built.shell, camNow);
     drawFaces(built.props, camNow);
-    if (phase >= 4) {
+    if (mode === "story" && phase >= 4) {
       const pulse = phase === 4 && !reducedMotion() ? 0.04 * Math.sin(anim * 3) : 0;
       const x0 = 4.32 - pulse, x1 = 6.28 + pulse, z0 = 0.12, z1 = 1.12, y = 0.08;
       strokePath([[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1], [x0, y, z0]], {
@@ -994,7 +1063,7 @@
         dash: phase >= 5 ? [] : [6, 4]
       }, camNow);
     }
-    const links = settings.connections ? paths(phase) : [];
+    const links = settings.connections ? (mode === "lab" ? labPath() : paths(phase)) : [];
     links.forEach((link) => { link.z = link.pts.reduce((s, v) => s + camZ(v, camNow), 0) / link.pts.length; });
     links.sort((a, b) => b.z - a.z);
     links.forEach((link) => {
@@ -1002,14 +1071,20 @@
       if (link.mark) {
         const end = link.pts[link.pts.length - 1];
         const p = project(end, camNow);
-        if (p) drawMark(p, link.label);
+        if (p) drawMark(p);
       }
-      if (link.blob) drawPackets(link.pts, 1, 0.16, 6.5, "#f4efe4", camNow);
+      if (link.lab) {
+        if (!reducedMotion() && !lab.pinned && lab.visualUntil > last) {
+          drawPacket(link.pts, 1 - (lab.visualUntil - last) / 1400, 4, link.color, camNow);
+        }
+        return;
+      }
+      else if (link.blob) drawPackets(link.pts, 1, 0.16, 6.5, "#f4efe4", camNow);
       else if (link.probe) drawPackets(link.pts, 1, 0.45, 4, ALERT, camNow);
       else if (!link.mark) drawPackets(link.pts, 1, 0.08, 3, link.color, camNow);
     });
-    drawLabels(camNow, phase);
-    drawChip(phase);
+    drawLabels(camNow, scenePhase);
+    drawChip(scenePhase);
   }
 
   function deviceState(id, phaseNow) {
@@ -1043,7 +1118,151 @@
     return ["In service", "ok"];
   }
 
+  function setMode(next) {
+    mode = next;
+    document.body.dataset.mode = mode;
+    playing = false;
+    uiStamp = "";
+    selected = "gateway";
+    document.getElementById("lab-mode").setAttribute("aria-pressed", String(mode === "lab"));
+    document.getElementById("story-mode").setAttribute("aria-pressed", String(mode === "story"));
+    aside.setAttribute("aria-live", mode === "story" ? "polite" : "off");
+    document.getElementById("view-note").textContent = mode === "lab"
+      ? "Apartment positions illustrate the lab. Live results come from the isolated network namespaces."
+      : "Illustrative walkthrough. Device placement, timing, and signal strength are staged.";
+    syncUi();
+  }
+
+  function resetLab(source, status) {
+    if (lab.stream) lab.stream.close();
+    lab.timers.forEach(clearTimeout);
+    Object.assign(lab, { source, status, events: [], queue: [], visual: null,
+      visualUntil: 0, pinned: false, stream: null, timers: [], runId: null, filter: null });
+    selected = "gateway";
+    syncUi();
+  }
+
+  function acceptLabEvent(event) {
+    const spec = event && LAB_STEPS.get(event.step);
+    if (!spec || event.type !== "enforcement-step" || typeof event.run_id !== "string"
+        || typeof event.timestamp !== "string" || !Number.isFinite(Date.parse(event.timestamp))) return;
+    if (event.step === "started") {
+      Object.assign(lab, { runId: event.run_id, events: [], queue: [], visual: null, visualUntil: 0, pinned: false });
+    }
+    if (event.run_id !== lab.runId) return;
+    lab.events.push(event);
+    if (spec.from && !lab.pinned) lab.queue.push(event);
+    if (mode === "lab") syncLabUi();
+  }
+
+  function runDemo() {
+    resetLab("demo", "Demo replay");
+    const runId = String(Date.now());
+    const steps = ["streaming_replied", "lock_rejected", "controller_replied", "passed"];
+    const emit = (step) => acceptLabEvent({
+      type: "enforcement-step", run_id: runId, timestamp: new Date().toISOString(), step,
+      matched_packets: step === "lock_rejected" ? 1 : undefined
+    });
+    emit("started");
+    lab.timers = steps.map((step, index) => setTimeout(() => emit(step), (index + 1) * 1575 / settings.speed));
+  }
+
+  function connectLive() {
+    resetLab("live", "Connecting");
+    const stream = new EventSource("/lab-events");
+    lab.stream = stream;
+    stream.onopen = () => {
+      if (lab.stream !== stream) return;
+      lab.status = "Live feed connected";
+      if (mode === "lab") syncLabUi();
+    };
+    stream.onerror = () => {
+      if (lab.stream !== stream) return;
+      lab.status = "Live feed unavailable";
+      if (mode === "lab") syncLabUi();
+    };
+    stream.onmessage = ({ data }) => {
+      if (lab.stream !== stream) return;
+      try { acceptLabEvent(JSON.parse(data)); }
+      catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+    };
+  }
+
+  function latestFlow() {
+    return [...lab.events].reverse().find((event) => LAB_STEPS.get(event.step).from) || null;
+  }
+
+  function eventTouches(event, id) {
+    const spec = LAB_STEPS.get(event.step);
+    return Boolean(spec.from && (id === "gateway" || spec.from === id || spec.to === id));
+  }
+
+  function selectLabDevice(id) {
+    selected = id;
+    lab.filter = id;
+    syncLabUi();
+  }
+
+  function syncLabUi() {
+    const status = lab.events.length ? LAB_STEPS.get(lab.events[lab.events.length - 1].step) : null;
+    const replies = lab.events.filter((event) => LAB_STEPS.get(event.step).result === "Replied").length;
+    const rejects = lab.events.filter((event) => event.step === "lock_rejected");
+    const packets = rejects.reduce((sum, event) =>
+      sum + (Number.isSafeInteger(event.matched_packets) && event.matched_packets > 0 ? event.matched_packets : 0), 0);
+    const devices = Object.entries(LAB_DEVICES).map(([id, name]) => {
+      const events = lab.events.filter((event) => eventTouches(event, id));
+      return '<button type="button" class="dev" data-act="device" data-id="' + id + '" aria-pressed="' +
+        String(lab.filter === id) + '"><span>' + name + '</span><span class="st muted">' + events.length +
+        (events.length === 1 ? ' event' : ' events') + '</span></button>';
+    }).join("");
+    const rows = lab.events.map((event, index) => {
+      if (lab.filter && !eventTouches(event, lab.filter)) return "";
+      const spec = LAB_STEPS.get(event.step);
+      const time = new Date(event.timestamp).toLocaleTimeString();
+      const summary = spec.result ? ' · ' + spec.result + ' · TCP ' + spec.port : '';
+      const content = '<span class="' + spec.tone + '">' + spec.label + summary + '</span><time>' + time + '</time>';
+      return spec.from
+        ? '<li><button type="button" data-act="event" data-index="' + index + '" aria-pressed="' +
+          String(lab.visual === event) + '">' + content + '</button></li>'
+        : '<li class="kicker">' + spec.label + ' · ' + time + '</li>';
+    }).reverse().join("");
+    const http = location.protocol === "http:" || location.protocol === "https:";
+    const visual = lab.visual ? LAB_STEPS.get(lab.visual.step) : null;
+    const active = document.activeElement;
+    const focus = active && aside.contains(active) && active.dataset.act ? { ...active.dataset } : null;
+    aside.innerHTML = [
+      '<div class="row"><span class="pill ' + (lab.source === "live" ? "ok" : "watch") + '">' +
+        (lab.source === "live" ? "Live source" : "Demo source") + '</span><span class="kicker" role="status">' + lab.status + '</span></div>',
+      '<h2>Firewall dashboard</h2>',
+      '<div class="controls"><button type="button" data-act="demo">Run demo</button>' +
+        '<button type="button" data-act="live"' + (http ? '' : ' disabled') + '>Connect live</button></div>',
+      http ? '' : '<p class="hint">Start the local dashboard server to connect to Pi events.</p>',
+      '<div class="controls"><button type="button" data-act="preset" data-preset="three">Three-quarter</button>' +
+        '<button type="button" data-act="preset" data-preset="plan">Plan</button>' +
+        '<button type="button" data-act="preset" data-preset="entry">Gateway</button></div>',
+      '<dl class="lab-counts"><div><dt>Service replies</dt><dd>' + replies +
+        '</dd></div><div><dt>Rejected</dt><dd>' + rejects.length +
+        '</dd></div><div><dt>Rule hits</dt><dd>' + packets + '</dd></div></dl>',
+      '<p class="note" role="status">' + (status ? status.label : 'Waiting for a run') +
+        (visual ? ' · Showing ' + visual.label : '') + '</p>',
+      '<div class="lab-heading"><h3>Devices</h3>' +
+        (lab.filter ? '<button type="button" data-act="all-devices">All devices</button>' : '') + '</div>',
+      devices,
+      '<div class="lab-heading"><h3>Event history</h3>' +
+        (lab.pinned ? '<button type="button" data-act="follow">Follow activity</button>' : '') + '</div>',
+      rows ? '<ol class="lab-events">' + rows + '</ol>' : '<p class="hint">No events for this view yet.</p>',
+      '<p class="hint">Select a device to filter the history. Select an event to inspect its path.</p>'
+    ].join("");
+    if (focus) {
+      const next = Array.from(aside.querySelectorAll("[data-act]")).find((button) =>
+        Object.keys(focus).every((key) => button.dataset[key] === focus[key]));
+      if (next) next.focus({ preventScroll: true });
+    }
+    canvas.setAttribute("aria-label", "Apartment Pi lab. " + (visual ? visual.label + ", " + visual.result + "." : "No active connection."));
+  }
+
   function syncUi() {
+    if (mode === "lab") { syncLabUi(); return; }
     const stamp = phase + "|" + playing + "|" + selected;
     if (stamp === uiStamp) return;
     uiStamp = stamp;
@@ -1146,6 +1365,17 @@
     const button = event.target.closest("[data-act]");
     if (!button || button.disabled) return;
     const act = button.dataset.act;
+    if (act === "demo") runDemo();
+    if (act === "live") connectLive();
+    if (act === "all-devices") { lab.filter = null; syncLabUi(); }
+    if (act === "device" && mode === "lab") { selectLabDevice(button.dataset.id); return; }
+    if (act === "event") {
+      lab.visual = lab.events[Number(button.dataset.index)];
+      lab.pinned = true;
+      lab.queue = [];
+      syncLabUi();
+    }
+    if (act === "follow") { lab.pinned = false; lab.visual = latestFlow(); syncLabUi(); }
     if (act === "phase") setPhase(Number(button.dataset.phase));
     if (act === "device") { selected = button.dataset.id; uiStamp = ""; syncUi(); }
     if (act === "play") togglePlay();
@@ -1156,6 +1386,7 @@
   });
 
   window.addEventListener("keydown", (event) => {
+    if (mode !== "story") return;
     if (event.target && event.target.closest && event.target.closest("input, textarea, select, button, summary, [contenteditable]")) return;
     if (event.key === " ") { event.preventDefault(); togglePlay(); }
     if (event.key === "ArrowLeft") { event.preventDefault(); setPhase(phase - 1); }
@@ -1193,7 +1424,8 @@
     if (moved) return;
     const rect = canvas.getBoundingClientRect();
     const id = pick(event.clientX - rect.left, event.clientY - rect.top);
-    if (id) { selected = id; uiStamp = ""; syncUi(); }
+    if (id && mode === "lab") selectLabDevice(id);
+    else if (id) { selected = id; uiStamp = ""; syncUi(); }
   });
   canvas.addEventListener("pointerleave", () => { hover = null; });
   canvas.addEventListener("wheel", (event) => {
@@ -1237,6 +1469,11 @@
         syncUi();
       }
     }
+    if (mode === "lab" && !lab.pinned && lab.queue.length && now >= lab.visualUntil) {
+      lab.visual = lab.queue.shift();
+      lab.visualUntil = now + 1400;
+      syncLabUi();
+    }
     render();
     requestAnimationFrame(frame);
   }
@@ -1246,7 +1483,10 @@
     const fault = document.getElementById("fault");
     if (fault) fault.textContent = event.message + " ";
   });
-  syncUi();
+  document.getElementById("lab-mode").addEventListener("click", () => setMode("lab"));
+  document.getElementById("story-mode").addEventListener("click", () => setMode("story"));
+  setMode("lab");
+  if (new URLSearchParams(location.search).get("live") === "1" && location.protocol === "http:") connectLive();
   requestAnimationFrame(frame);
 })();
 </script>
