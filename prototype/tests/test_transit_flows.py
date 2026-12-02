@@ -1,7 +1,6 @@
 """Exercise routed traffic inside isolated Linux network namespaces as root."""
 
 from contextlib import ExitStack
-from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -11,6 +10,8 @@ import subprocess
 import sys
 import unittest
 from uuid import uuid4
+
+from lab_network import ip, lab_event, launch, network_namespaces
 
 
 PROTOTYPE = Path(__file__).resolve().parents[1]
@@ -44,37 +45,10 @@ for port in map(int, sys.argv[1:]):
 """
 
 
-def ip(*args):
-    subprocess.run(["ip", *args], check=True, timeout=5)
-
-
-def launch(stack, command, **options):
-    process = stack.enter_context(subprocess.Popen(command, text=True, **options))
-    stack.callback(process.terminate)
-    return process
-
-
 def build_lab(lab, include_controller=False):
-    media, router, services, controller = [f"nm-{uuid4().hex[:10]}" for _ in range(4)]
-    endpoints = [
-        (media, "media0", "192.0.2.1/24", "192.0.2.2/24"),
-        (services, "services0", "198.51.100.1/24", "198.51.100.2/24"),
-    ]
-    if include_controller:
-        endpoints.append((controller, "control0", "203.0.113.1/24", "203.0.113.2/24"))
-    for namespace in (router, *(endpoint[0] for endpoint in endpoints)):
-        ip("netns", "add", namespace)
-        lab.callback(ip, "netns", "delete", namespace)
-    for endpoint, interface, gateway, address in endpoints:
-        ip("-n", router, "link", "add", interface, "type", "veth",
-           "peer", "name", "eth0", "netns", endpoint)
-        ip("-n", router, "address", "add", gateway, "dev", interface)
-        ip("-n", router, "link", "set", interface, "up")
-        ip("-n", endpoint, "address", "add", address, "dev", "eth0")
-        ip("-n", endpoint, "link", "set", "eth0", "up")
-        ip("-n", endpoint, "route", "add", "default", "via", gateway.split("/")[0])
-    ip("netns", "exec", router, "sysctl", "-qw", "net.ipv4.ip_forward=1")
-    return media, router, services, controller
+    roles = ("media", "services", "controller") if include_controller else ("media", "services")
+    router, endpoints = network_namespaces(lab, roles)
+    return endpoints["media"], router, endpoints["services"], endpoints.get("controller")
 
 
 def start_server(lab, namespace):
@@ -85,16 +59,6 @@ def start_server(lab, namespace):
     if server.stdout.readline().strip() != "Listening":
         raise RuntimeError("test services exited before listening")
     return server
-
-
-def lab_event(run_id, step, **data):
-    print(json.dumps({
-        "type": "enforcement-step",
-        "run_id": run_id,
-        "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-        "step": step,
-        **data,
-    }), flush=True)
 
 
 @unittest.skipUnless(

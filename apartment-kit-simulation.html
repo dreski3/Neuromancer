@@ -115,6 +115,10 @@
   .lab-counts div { border-top: 1px solid var(--line); padding-top: 5px; }
   .lab-counts dt { font-size: 12px; color: var(--muted); }
   .lab-counts dd { margin: 2px 0 0; font-size: 23px; font-variant-numeric: tabular-nums; }
+  .lab-evidence { margin: 0 0 12px; }
+  .lab-evidence div { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid var(--line); padding: 4px 0; font-size: 13px; }
+  .lab-evidence dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  .lab-summary-event { display: grid; padding: 3px 0; font-size: 13px; }
   .lab-events { list-style: none; padding: 0; margin: 0 0 8px; }
   .lab-events button { display: grid; width: 100%; gap: 2px; margin-bottom: 4px; text-align: left; }
   .lab-events time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -437,6 +441,12 @@
     ["streaming_replied", { label: "Media → streaming service", result: "Replied", tone: "ok", from: "streamer", to: "labService", port: 8080 }],
     ["lock_rejected", { label: "Media → simulated lock", result: "Rejected", tone: "alert", from: "streamer", to: "lock", port: 8081, blocked: true }],
     ["controller_replied", { label: "Controller → simulated lock", result: "Replied", tone: "ok", from: "phone", to: "lock", port: 8081 }],
+    ["workload_baseline", { label: "Baseline HTTP download", tone: "ok" }],
+    ["transfer_started", { label: "Media download in progress", tone: "ok", from: "streamer", to: "labService", port: 8080 }],
+    ["quarantine_applied", { label: "Media quarantine applied", tone: "watch" }],
+    ["quarantine_blocked", { label: "Quarantined media → streaming service", result: "Rejected", tone: "alert", from: "streamer", to: "labService", port: 8080, blocked: true }],
+    ["guest_replied", { label: "Guest service check", result: "Replied", tone: "ok" }],
+    ["media_restored", { label: "Media access restored", result: "Replied", tone: "ok", from: "streamer", to: "labService", port: 8080 }],
     ["passed", { label: "Lab passed", tone: "ok" }],
     ["failed", { label: "Lab failed", tone: "alert" }]
   ]);
@@ -532,7 +542,7 @@
 
   let mode = "lab";
   const lab = { source: "demo", status: "Demo ready", events: [], queue: [], visual: null,
-    visualUntil: 0, pinned: false, stream: null, timers: [], runId: null, filter: null };
+    visualUntil: 0, pinned: false, stream: null, timers: [], runId: null, filter: null, workload: false };
   let phase = 0;
   let playing = false;
   let selected = "gateway";
@@ -1188,7 +1198,7 @@
     if (lab.stream) lab.stream.close();
     lab.timers.forEach(clearTimeout);
     Object.assign(lab, { source, status, events: [], queue: [], visual: null,
-      visualUntil: 0, pinned: false, stream: null, timers: [], runId: null, filter: null });
+      visualUntil: 0, pinned: false, stream: null, timers: [], runId: null, filter: null, workload: false });
     selected = "gateway";
     syncUi();
   }
@@ -1198,7 +1208,7 @@
     if (!spec || event.type !== "enforcement-step" || typeof event.run_id !== "string"
         || typeof event.timestamp !== "string" || !Number.isFinite(Date.parse(event.timestamp))) return;
     if (event.step === "started") {
-      Object.assign(lab, { runId: event.run_id, events: [], queue: [], visual: null, visualUntil: 0, pinned: false });
+      Object.assign(lab, { runId: event.run_id, events: [], queue: [], visual: null, visualUntil: 0, pinned: false, workload: event.scenario === "http-workload" });
     }
     if (event.run_id !== lab.runId) return;
     lab.events.push(event);
@@ -1254,10 +1264,45 @@
     syncLabUi();
   }
 
+  function transferSummary(event) {
+    if (!event || !Number.isSafeInteger(event.bytes_transferred) || event.bytes_transferred < 0) return "";
+    const size = (event.bytes_transferred / 1048576).toFixed(2) + " MiB";
+    return Number.isSafeInteger(event.duration_ms) && event.duration_ms >= 0
+      ? size + " in " + (event.duration_ms / 1000).toFixed(2) + " s"
+      : size + " received";
+  }
+
+  function workloadEvidence() {
+    if (!lab.workload) return "";
+    const baseline = lab.events.find((event) => event.step === "workload_baseline");
+    const concurrent = lab.events.find((event) => event.step === "streaming_replied");
+    const rejected = lab.events.find((event) => event.step === "lock_rejected");
+    const values = [
+      ["Baseline download", transferSummary(baseline) || "Pending"],
+      ["Download under test", transferSummary(concurrent) || "Pending"],
+      ["Media requests seen by lock", rejected?.media_requests === 0 ? "0 · service audit" : "Pending"]
+    ];
+    return '<section aria-label="Workload evidence"><h3>Workload evidence</h3>' +
+      '<dl class="lab-evidence">' + values.map(([label, value]) => '<div><dt>' + label +
+        '</dt><dd>' + value + '</dd></div>').join("") + '</dl></section>';
+  }
+
+  function eventEvidence(event) {
+    if (event.firewall_rule === "media_to_lock_denied" || event.firewall_rule === "media_quarantined") {
+      const hits = Number.isSafeInteger(event.matched_packets) ? event.matched_packets : 0;
+      return '<span class="kicker">' + event.firewall_rule + ' · ' + hits + (hits === 1 ? ' packet' : ' packets') + '</span>';
+    }
+    if (event.lock_state === "locked" || event.lock_state === "unlocked") {
+      return '<span class="kicker">Lock state confirmed: ' + event.lock_state + '</span>';
+    }
+    const transfer = transferSummary(event);
+    return transfer ? '<span class="kicker">' + transfer + '</span>' : "";
+  }
+
   function syncLabUi() {
     const status = lab.events.length ? LAB_STEPS.get(lab.events[lab.events.length - 1].step) : null;
     const replies = lab.events.filter((event) => LAB_STEPS.get(event.step).result === "Replied").length;
-    const rejects = lab.events.filter((event) => event.step === "lock_rejected");
+    const rejects = lab.events.filter((event) => LAB_STEPS.get(event.step).result === "Rejected");
     const packets = rejects.reduce((sum, event) =>
       sum + (Number.isSafeInteger(event.matched_packets) && event.matched_packets > 0 ? event.matched_packets : 0), 0);
     const devices = Object.entries(LAB_DEVICES).map(([id, name]) => {
@@ -1270,12 +1315,12 @@
       if (lab.filter && !eventTouches(event, lab.filter)) return "";
       const spec = LAB_STEPS.get(event.step);
       const time = new Date(event.timestamp).toLocaleTimeString();
-      const summary = spec.result ? ' · ' + spec.result + ' · TCP ' + spec.port : '';
-      const content = '<span class="' + spec.tone + '">' + spec.label + summary + '</span><time>' + time + '</time>';
+      const summary = (spec.result ? ' · ' + spec.result : '') + (spec.port ? ' · TCP ' + spec.port : '');
+      const content = '<span class="' + spec.tone + '">' + spec.label + summary + '</span>' + eventEvidence(event) + '<time>' + time + '</time>';
       return spec.from
         ? '<li><button type="button" data-act="event" data-index="' + index + '" aria-pressed="' +
           String(lab.visual === event) + '">' + content + '</button></li>'
-        : '<li class="kicker">' + spec.label + ' · ' + time + '</li>';
+        : '<li class="lab-summary-event">' + content + '</li>';
     }).reverse().join("");
     const http = location.protocol === "http:" || location.protocol === "https:";
     const visual = lab.visual ? LAB_STEPS.get(lab.visual.step) : null;
@@ -1296,6 +1341,7 @@
         '</dd></div><div><dt>Rule hits</dt><dd>' + packets + '</dd></div></dl>',
       '<p class="note" role="status">' + (status ? status.label : 'Waiting for a run') +
         (visual ? ' · Showing ' + visual.label : '') + '</p>',
+      workloadEvidence(),
       '<div class="lab-heading"><h3>Devices</h3>' +
         (lab.filter ? '<button type="button" data-act="all-devices">All devices</button>' : '') + '</div>',
       devices,
@@ -1309,7 +1355,7 @@
         Object.keys(focus).every((key) => button.dataset[key] === focus[key]));
       if (next) next.focus({ preventScroll: true });
     }
-    canvas.setAttribute("aria-label", "Apartment Pi lab. " + (visual ? visual.label + ", " + visual.result + "." : "No active connection."));
+    canvas.setAttribute("aria-label", "Apartment Pi lab. " + (visual ? visual.label + (visual.result ? ", " + visual.result : "") + "." : "No active connection."));
   }
 
   function syncUi() {

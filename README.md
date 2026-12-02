@@ -17,6 +17,9 @@ The current prototype checks connection summaries and emits JSON events. It acce
 | [`prototype/tests/test_socket_flows.py`](prototype/tests/test_socket_flows.py) | Linux smoke test using real loopback connections. |
 | [`prototype/policy.json`](prototype/policy.json) | Allowed destinations by device and the large-transfer threshold. |
 | [`prototype/sample-flows.jsonl`](prototype/sample-flows.jsonl) | Three synthetic connection records used for the smoke test. |
+| [`prototype/lab_workloads.py`](prototype/lab_workloads.py) | Local media download and authenticated lock workloads for the isolated lab. |
+| [`prototype/read_firewall_evidence.py`](prototype/read_firewall_evidence.py) | Reads named packet and byte counters directly from nftables. |
+| [`prototype/tests/test_workload_enforcement.py`](prototype/tests/test_workload_enforcement.py) | Verifies containment, service continuity, quarantine, and recovery with HTTP workloads. |
 | [`prototype/serve_lab.py`](prototype/serve_lab.py) | Local dashboard server that forwards lab events to the browser. |
 | [`apartment-kit-simulation.html`](apartment-kit-simulation.html) | Live firewall dashboard and incident walkthrough. |
 | [`apartment-renderer.js`](apartment-renderer.js) | Three.js apartment viewer, device selection, and event paths. |
@@ -77,6 +80,21 @@ sudo python3 -B -m unittest discover -s prototype/tests -p test_transit_flows.py
 
 Both tests remove their virtual network after they finish.
 
+## Test containment under an HTTP workload
+
+Run the following on the Pi from the repository root with Python 3, iproute2 and nftables. The test puts the media client, HTTP server, lock, controller and guest on five separate virtual links to an isolated router namespace.
+
+```sh
+sudo python3 -B -m unittest discover -s prototype/tests -p test_workload_enforcement.py -v
+```
+
+- Download and verify an 8 MiB payload at a fixed application pace. Run the same transfer again while exercising the lock and guest services.
+- Attempt to change the lock state from the media endpoint. The TCP connection must be refused, the Pi's named firewall counter must increase, and the lock's own audit must show zero requests from the media endpoint.
+- Use the authorized controller to unlock during the transfer and relock during quarantine. The service audit must confirm both state changes.
+- Apply media quarantine, verify that a new media connection is blocked, and confirm the guest service still responds. Remove quarantine and verify media access returns.
+
+The dashboard reports the transfer durations, service audit result, and named firewall counters observed during the test. The paced downloads measure service continuity in this lab. A physical throughput benchmark and testing of open connections during quarantine are separate follow-up tests.
+
 ## Watch the Pi lab in the 3D apartment
 
 Run the local dashboard server from the repository root on the Mac. Install the pinned Three.js dependency once with npm. The server serves the JavaScript and the Blender-exported model locally.
@@ -91,10 +109,16 @@ Open [the dashboard](http://127.0.0.1:8765/) and choose **Run demo** for a stage
 For Pi events, open [the live dashboard](http://127.0.0.1:8765/?live=1). In another terminal, run the lab on a Pi with the repository checked out. Replace `user@pi` and the checkout path as needed.
 
 ```sh
-ssh user@pi 'cd ~/Neuromancer && sudo -n python3 -B -m unittest discover -s prototype/tests -p test_transit_flows.py -v' | tee -a .lab-events.jsonl
+ssh user@pi 'cd ~/Neuromancer && sudo -n python3 -B -m unittest discover -s prototype/tests -p test_workload_enforcement.py -v' | tee -a .lab-events.jsonl
 ```
 
 The browser receives events as the Pi verifies each reply or rejection. It displays the latest run and replays the paths in order so closely spaced connections can still be inspected. The dashboard server binds to loopback. Keep the event file append-only while it is running, and use `--events PATH` to select a different file. The 3D positions represent lab roles. The live timestamps and firewall counter come from the test.
+
+## Pilot roadmap
+
+1. **Isolated workload lab.** Repeat the firewall, service continuity and recovery test on the Pi using the recorded HTTP and nftables evidence.
+2. **Physical trial.** Put the Pi on an independent test network with separate routed zones and physical clients. Repeat the workload suite and capture throughput and latency independently of the paced HTTP fixture. Verify both IP families if IPv6 is available.
+3. **Firmware behavior emulation.** Add a sandboxed device emulator for one representative firmware image that can be used in the lab. Capture normal startup, discovery, update checks, reconnects and reset behavior to test the detector against realistic device lifecycles.
 
 ## Edit the Blender apartment
 
