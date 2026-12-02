@@ -8,7 +8,22 @@ import time
 from urllib.parse import urlsplit
 
 
-APARTMENT = Path(__file__).resolve().parents[1] / "apartment-kit-simulation.html"
+ROOT = Path(__file__).resolve().parents[1]
+JAVASCRIPT = "text/javascript; charset=utf-8"
+STATIC_FILES = {
+    "/": (ROOT / "apartment-kit-simulation.html", "text/html; charset=utf-8"),
+    "/apartment-renderer.js": (ROOT / "apartment-renderer.js", JAVASCRIPT),
+    "/assets/apartment.glb": (ROOT / "assets/apartment.glb", "model/gltf-binary"),
+}
+for module in (
+    "build/three.module.js",
+    "build/three.core.js",
+    "examples/jsm/controls/OrbitControls.js",
+    "examples/jsm/loaders/GLTFLoader.js",
+    "examples/jsm/utils/BufferGeometryUtils.js",
+    "examples/jsm/utils/SkeletonUtils.js",
+):
+    STATIC_FILES[f"/vendor/three/{module}"] = (ROOT / "node_modules/three" / module, JAVASCRIPT)
 MAX_RECORD_BYTES = 4096
 
 
@@ -16,17 +31,23 @@ def make_handler(events):
     class DashboardHandler(BaseHTTPRequestHandler):
         def do_GET(self):
             path = urlsplit(self.path).path
-            if path == "/":
-                body = APARTMENT.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-            elif path == "/lab-events":
+            if path == "/lab-events":
                 self.stream_events()
-            else:
+                return
+            if path not in STATIC_FILES:
                 self.send_error(404)
+                return
+            file, content_type = STATIC_FILES[path]
+            try:
+                body = file.read_bytes()
+            except FileNotFoundError:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
         def stream_events(self):
             last_id = self.headers.get("Last-Event-ID", "")

@@ -18,7 +18,10 @@ The current prototype checks connection summaries and emits JSON events. It acce
 | [`prototype/policy.json`](prototype/policy.json) | Allowed destinations by device and the large-transfer threshold. |
 | [`prototype/sample-flows.jsonl`](prototype/sample-flows.jsonl) | Three synthetic connection records used for the smoke test. |
 | [`prototype/serve_lab.py`](prototype/serve_lab.py) | Local dashboard server that forwards lab events to the browser. |
-| [`apartment-kit-simulation.html`](apartment-kit-simulation.html) | 3D apartment, live firewall dashboard, and incident walkthrough. |
+| [`apartment-kit-simulation.html`](apartment-kit-simulation.html) | Live firewall dashboard and incident walkthrough. |
+| [`apartment-renderer.js`](apartment-renderer.js) | Three.js apartment viewer, device selection, and event paths. |
+| [`assets/apartment.blend`](assets/apartment.blend) | Editable Blender apartment with named device anchors. |
+| [`assets/apartment.glb`](assets/apartment.glb) | Browser model exported from Blender. |
 | [`scripts/build_overview_pdf.py`](scripts/build_overview_pdf.py) | Generates the thesis overview PDF using the floor plan in [`figures/`](figures/). |
 
 ## Test the detector
@@ -76,21 +79,32 @@ Both tests remove their virtual network after they finish.
 
 ## Watch the Pi lab in the 3D apartment
 
-Open `apartment-kit-simulation.html` in a browser and select **Run demo** for an offline preview. Choose a device to filter the event history, or select an event to inspect its route. The rejected path stops at the Pi firewall.
-
-For live results, run the local dashboard server from the repository root on the Mac:
+Run the local dashboard server from the repository root on the Mac. Install the pinned Three.js dependency once with npm. The server serves the JavaScript and the Blender-exported model locally.
 
 ```sh
+npm ci
 python3 prototype/serve_lab.py
 ```
 
-Open [the live dashboard](http://127.0.0.1:8765/?live=1). In another terminal, run the lab on a Pi with the repository checked out. Replace `user@pi` and the checkout path as needed.
+Open [the dashboard](http://127.0.0.1:8765/) and choose **Run demo** for a staged run. Choose a device to filter its event history or an event to inspect its route. The rejected path stops at the Pi firewall. Opening the HTML file directly uses the simplified canvas view.
+
+For Pi events, open [the live dashboard](http://127.0.0.1:8765/?live=1). In another terminal, run the lab on a Pi with the repository checked out. Replace `user@pi` and the checkout path as needed.
 
 ```sh
 ssh user@pi 'cd ~/Neuromancer && sudo -n python3 -B -m unittest discover -s prototype/tests -p test_transit_flows.py -v' | tee -a .lab-events.jsonl
 ```
 
 The browser receives events as the Pi verifies each reply or rejection. It displays the latest run and replays the paths in order so closely spaced connections can still be inspected. The dashboard server binds to loopback. Keep the event file append-only while it is running, and use `--events PATH` to select a different file. The 3D positions represent lab roles. The live timestamps and firewall counter come from the test.
+
+## Edit the Blender apartment
+
+Open `assets/apartment.blend` in Blender. Collections group the shell, living room, entry, adjacent rooms, and lab devices. The five empties named `anchor_*` map the lab roles to positions in the GLB. Keep their names when moving devices. Export the scene as **glTF Binary (.glb)** to `assets/apartment.glb` to update the browser view.
+
+To regenerate the initial model from its source script, run the following from the repository root on a Mac with Blender in Applications. This rebuilds both model files.
+
+```sh
+/Applications/Blender.app/Contents/MacOS/Blender --background --python-exit-code 1 --python scripts/build_apartment_model.py
+```
 
 ## Thesis materials
 

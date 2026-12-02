@@ -13,3 +13,6 @@ figures/pricing-ranges.png
 figures/portfolio-subscription.png
 
 .lab-events.jsonl
+
+node_modules/
+*.blend1

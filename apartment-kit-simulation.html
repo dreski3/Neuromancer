@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sample apartment — IoT security kit simulation</title>
+<script type="importmap">
+{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}
+</script>
 <style>
   :root {
     color-scheme: light;
@@ -46,6 +49,45 @@
   #stage { position: relative; min-height: 0; overflow: hidden; background: #d9d3c8; }
   canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
   canvas:active { cursor: grabbing; }
+  #model-view { position: absolute; inset: 0; }
+  #view[hidden], #model-view[hidden], .model-labels [hidden] { display: none; }
+  .model-labels { position: absolute; inset: 0; pointer-events: none; }
+  .model-labels[data-labels="hidden"] .model-device { display: none; }
+  .model-device, .model-block { position: absolute; transform: translate(-50%, -50%); }
+  .model-device {
+    pointer-events: auto;
+    border-radius: 20px;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    box-shadow: 0 1px 5px #3a32211c;
+  }
+  .model-device[aria-pressed="true"] { border-color: var(--ok); background: #e8eee8; }
+  .model-block {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border: 2px solid currentColor;
+    border-radius: 50%;
+    color: var(--alert);
+    background: var(--paper);
+    font-size: 17px;
+    font-weight: 600;
+    line-height: 1;
+  }
+  .model-badge {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    color: var(--ok);
+    background: var(--paper);
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    font-size: 12px;
+    pointer-events: none;
+  }
   aside {
     overflow: auto;
     min-height: 0;
@@ -264,6 +306,7 @@
 <main>
   <div id="stage">
     <canvas id="view" tabindex="0" aria-label="Three-dimensional sample apartment monitored by the edge security kit"></canvas>
+    <div id="model-view" hidden></div>
     <div id="toasts"></div>
     <div id="timeline" class="timeline-wrap"></div>
   </div>
@@ -346,6 +389,8 @@
   const canvas = document.getElementById("view");
   const aside = document.getElementById("side");
   const ctx = canvas.getContext("2d");
+  const modelHost = document.getElementById("model-view");
+  let modelRenderer = null;
   const YF = 0.1;
 
   const P = {
@@ -390,7 +435,7 @@
   const LAB_STEPS = new Map([
     ["started", { label: "Lab started", tone: "muted" }],
     ["streaming_replied", { label: "Media → streaming service", result: "Replied", tone: "ok", from: "streamer", to: "labService", port: 8080 }],
-    ["lock_rejected", { label: "Media → simulated lock", result: "Rejected", tone: "alert", from: "streamer", to: "lock", port: 8081 }],
+    ["lock_rejected", { label: "Media → simulated lock", result: "Rejected", tone: "alert", from: "streamer", to: "lock", port: 8081, blocked: true }],
     ["controller_replied", { label: "Controller → simulated lock", result: "Replied", tone: "ok", from: "phone", to: "lock", port: 8081 }],
     ["passed", { label: "Lab passed", tone: "ok" }],
     ["failed", { label: "Lab failed", tone: "alert" }]
@@ -1118,9 +1163,15 @@
     return ["In service", "ok"];
   }
 
+  function syncSceneVisibility() {
+    modelHost.hidden = !(modelRenderer && mode === "lab");
+    canvas.hidden = !modelHost.hidden;
+  }
+
   function setMode(next) {
     mode = next;
     document.body.dataset.mode = mode;
+    syncSceneVisibility();
     playing = false;
     uiStamp = "";
     selected = "gateway";
@@ -1347,6 +1398,10 @@
   }
 
   function goPreset(name) {
+    if (mode === "lab" && modelRenderer) {
+      modelRenderer.preset(name);
+      return;
+    }
     const to = PRESETS[name];
     if (!to) return;
     if (reducedMotion()) {
@@ -1474,11 +1529,21 @@
       lab.visualUntil = now + 1400;
       syncLabUi();
     }
-    render();
+    if (mode === "lab" && modelRenderer) {
+      const flow = lab.visual ? LAB_STEPS.get(lab.visual.step) : null;
+      const progress = reducedMotion() || lab.pinned || now >= lab.visualUntil
+        ? null : Math.max(0, 1 - (lab.visualUntil - now) / 1400);
+      modelRenderer.draw({
+        flow, progress, selected: lab.filter, source: lab.source,
+        showPaths: settings.connections, showLabels: settings.labels
+      });
+    } else {
+      render();
+    }
     requestAnimationFrame(frame);
   }
 
-  window.addEventListener("resize", resize);
+  window.addEventListener("resize", () => { if (!canvas.hidden) resize(); });
   window.addEventListener("error", (event) => {
     const fault = document.getElementById("fault");
     if (fault) fault.textContent = event.message + " ";
@@ -1486,6 +1551,17 @@
   document.getElementById("lab-mode").addEventListener("click", () => setMode("lab"));
   document.getElementById("story-mode").addEventListener("click", () => setMode("story"));
   setMode("lab");
+  if (location.protocol === "http:" || location.protocol === "https:") {
+    import("./apartment-renderer.js")
+      .then(({ createApartmentRenderer }) => createApartmentRenderer(modelHost, LAB_DEVICES, selectLabDevice))
+      .then((renderer) => {
+        modelRenderer = renderer;
+        syncSceneVisibility();
+      })
+      .catch(() => {
+        if (mode === "lab") document.getElementById("view-note").textContent += " Detailed 3D unavailable. Showing the simplified view.";
+      });
+  }
   if (new URLSearchParams(location.search).get("live") === "1" && location.protocol === "http:") connectLive();
   requestAnimationFrame(frame);
 })();
